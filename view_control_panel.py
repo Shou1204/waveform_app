@@ -1,6 +1,7 @@
 import tkinter as tk
 
 import theme as T
+from poke import DEFAULT_TOTAL
 from port_scanner import PortScanner
 from wave_list import WAVE_LIST
 
@@ -8,7 +9,8 @@ from wave_list import WAVE_LIST
 class ControlPanel(tk.Frame):
     """左の操作パネル（① ポート → ② 受信 → ③ 波形を送る）"""
 
-    def __init__(self, master, on_toggle, on_send_channel, on_send_cmd, extra_ports=()):
+    def __init__(self, master, on_toggle, on_send_channel, on_send_cmd, extra_ports=(),
+                 on_poke=None):
         super().__init__(
             master, bg=T.PANEL, width=240, highlightbackground=T.LINE, highlightthickness=1
         )
@@ -17,13 +19,18 @@ class ControlPanel(tk.Frame):
         self.on_toggle = on_toggle
         self.on_send_channel = on_send_channel
         self.on_send_cmd = on_send_cmd
+        self.on_poke = on_poke  # デバッグ用のビルドのときだけ渡される
         self.extra_ports = list(extra_ports)
 
         self.wave_btns = {}
         self.selected_cmd = None
         self.manual_open = False
+        self.running = False
+        self.poking = False
 
         self._setup_ui()
+        if on_poke:
+            self._setup_poke_ui()
         self.set_running(False)
 
     def _step(self, text):
@@ -90,6 +97,38 @@ class ControlPanel(tk.Frame):
         )
         self.cmd_btn.pack(side="left", padx=(6, 0))
 
+    def _setup_poke_ui(self):
+        """ポチポチモード（デバッグ用のビルドだけ）。手打ちコマンドの上に置く"""
+        frame = tk.Frame(self, bg=T.PANEL)
+        frame.pack(side="bottom", fill="x", padx=14, pady=(0, 4))
+        tk.Label(frame, text="ポチポチ（デバッグ）", bg=T.PANEL, fg=T.AMBER,
+                 font=T.font(10, True)).pack(anchor="w")
+        row = tk.Frame(frame, bg=T.PANEL)
+        row.pack(fill="x", pady=(2, 0))
+        self.poke_entry = tk.Entry(row, font=T.font(11), width=6, justify="right")
+        self.poke_entry.insert(0, str(DEFAULT_TOTAL))
+        self.poke_entry.pack(side="left")
+        tk.Label(row, text="回", bg=T.PANEL, fg=T.TEXT, font=T.font(10)).pack(side="left", padx=(2, 0))
+        self.poke_btn = self._flat_btn(
+            row, text="開始", bg=T.BTN, fg=T.TEXT, font=T.font(10), padx=10,
+            command=self._on_poke,
+        )
+        self.poke_btn.pack(side="right")
+        self.poke_label = tk.Label(frame, text="―", bg=T.PANEL, fg=T.TEXT, font=T.font(10), anchor="w")
+        self.poke_label.pack(fill="x", pady=(2, 0))
+
+    def _on_poke(self):
+        self.on_poke(self.poke_entry.get().strip())
+
+    def set_poking(self, is_poking):
+        """ポチポチの間は、人が押すボタンを止める（押した回が判定に混ざらないように）"""
+        self.poking = is_poking
+        self.poke_btn.configure(text="止める" if is_poking else "開始")
+        self.set_running(self.running)
+
+    def set_poke_status(self, text, color=T.TEXT):
+        self.poke_label.configure(text=text, fg=color)
+
     def refresh_ports(self):
         """COMポートの一覧を読み直す"""
         ports = [p for p in PortScanner.get_ports() if p] + self.extra_ports
@@ -110,14 +149,20 @@ class ControlPanel(tk.Frame):
         else:
             self.run_btn.configure(text="▶ 開始", bg=T.GREEN, activebackground=T.GREEN)
 
+        self.running = is_running
         idle = "normal" if not is_running else "disabled"
         busy = "normal" if is_running else "disabled"
+        # ポチポチの間は人が押せない
+        hand = "normal" if is_running and not self.poking else "disabled"
         self.port_menu.configure(state=idle)
         self.refresh_btn.configure(state=idle)
         for btn in self.wave_btns.values():
-            btn.configure(state=busy)
-        self.cmd_entry.configure(state=busy)
-        self.cmd_btn.configure(state=busy)
+            btn.configure(state=hand)
+        self.cmd_entry.configure(state=hand)
+        self.cmd_btn.configure(state=hand)
+        if self.on_poke:
+            self.poke_btn.configure(state=busy)
+            self.poke_entry.configure(state="normal" if is_running and not self.poking else "disabled")
 
     def set_selected_wave(self, cmd):
         """送った波形のボタンに色を付ける"""

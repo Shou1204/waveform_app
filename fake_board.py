@@ -16,6 +16,8 @@
 - garble = True … ときどきバイトが化ける
 - drop = True … ときどきパケットが抜ける（通し番号が飛ぶ）
 - board_err = True … ときどき基盤がフレームのエラーを数える（ERR_CNT）
+- lose_cmd = 0.0〜1.0 … その割合で、チャンネル変更命令の 1 バイトが落ちて受け付けない
+  （受信機のファームの「CH が変わらないことがある」のまね。uart_rx は 6 になる）
 """
 
 import math
@@ -45,7 +47,7 @@ def wave_value(wave, i):
     return 0  # 6001 波形なし
 
 
-def build_packet(ecg_raw, ch=1001, sync=3, seq=0, err=0):
+def build_packet(ecg_raw, ch=1001, sync=3, seq=0, err=0, uart_rx=0):
     """検査基盤（to_host.c）と同じ形の100バイトを作る。ecg_raw は 0〜2047（とフラグ）の30個"""
     p = bytearray(100)
     p[0] = 0xF0
@@ -54,6 +56,7 @@ def build_packet(ecg_raw, ch=1001, sync=3, seq=0, err=0):
     p[22], p[23], p[24] = (seq >> 14) & 0x7F, (seq >> 7) & 0x7F, seq & 0x7F
     p[27] = sync
     p[28] = SPI_BYTES
+    p[29] = uart_rx & 0x7F
     p[31] = err
     for i, v in enumerate(ecg_raw):
         p[38 + i * 2] = (v >> 7) & 0x7F
@@ -79,7 +82,9 @@ class FakeSerial:
         self.garble = False
         self.drop = False
         self.board_err = False
+        self.lose_cmd = 0.0
         self.written = []  # 書き込まれたバイト列（試験で見る）
+        self._uart_rx = 0  # 次のパケットまでに基盤が受けたバイト数
 
         self._lock = threading.Lock()
         self._buf = bytearray()
@@ -112,7 +117,8 @@ class FakeSerial:
                 sync = 0
 
             err = 1 if self.board_err and random.random() < 0.3 else 0
-            pkt = bytearray(build_packet(ecg, self.board_ch, sync, self._seq, err))
+            pkt = bytearray(build_packet(ecg, self.board_ch, sync, self._seq, err, self._uart_rx))
+            self._uart_rx = 0
             self._seq += 1
             if self.drop and random.random() < 0.3:
                 continue
@@ -147,6 +153,11 @@ class FakeSerial:
         with self._lock:
             self.written.append(bytes(data))
             m = re.fullmatch(rb"\x02C(\d{4})\x03", bytes(data))
+            if m and random.random() < self.lose_cmd:
+                # 1 バイト落ちて、基盤が命令を捨てる
+                self._uart_rx += len(data) - 1
+                return len(data)
+            self._uart_rx += len(data)
             if m:
                 self.board_ch = int(m.group(1))
                 self._pending = (self.board_ch, time.monotonic() + FOLLOW_SEC)

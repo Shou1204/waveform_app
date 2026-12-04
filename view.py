@@ -5,12 +5,14 @@ import time
 import tkinter as tk
 from tkinter import messagebox
 
+import poke
 import theme as T
 from jig_state import JigState
 from serial_reader import SerialReader
 from view_control_panel import ControlPanel
 from view_status import InfoBar, StatusBar
 from view_wave_chart import WaveChart
+from wave_list import WAVE_LIST
 
 # 更新間隔（ミリ秒）。10Hz = 100ms
 UPDATE_INTERVAL_MS = 100
@@ -20,15 +22,23 @@ APP_TITLE = "受信ユニット検査治具 v.1.0"
 
 class View(tk.Tk):
 
-    def __init__(self, serial_factory=None, extra_ports=(), clock=time.monotonic):
+    def __init__(self, serial_factory=None, extra_ports=(), clock=time.monotonic, debug=False,
+                 new_log=poke.new_log):
         super().__init__()
-        self.title(APP_TITLE)
-        self.geometry("1000x620")
-        self.minsize(940, 560)  # 下の数字の箱（6 つ）が欠けずに並ぶ幅
+        self.debug = debug
+        self.title(APP_TITLE + ("（デバッグ）" if debug else ""))
+        # デバッグ用はポチポチの欄のぶん縦に長い
+        self.geometry("1000x700" if debug else "1000x620")
+        self.minsize(940, 640 if debug else 560)  # 下の数字の箱（6 つ）が欠けずに並ぶ幅
         self.configure(bg=T.BG)
 
         self.serial_factory = serial_factory
         self.clock = clock
+
+        # ポチポチモード（デバッグ用のビルドだけ）
+        self.new_log = new_log
+        self.poke = None
+        self.poke_log = None
 
         # 治具の状態（tk.Tk の state() と名前がぶつかるので jig とする）
         self.jig = JigState()
@@ -56,6 +66,7 @@ class View(tk.Tk):
             on_send_channel=self._on_send_channel,
             on_send_cmd=self._on_send_cmd,
             extra_ports=extra_ports,
+            on_poke=self._on_poke if self.debug else None,
         )
         self.control_panel.grid(row=0, column=0, sticky="ns", padx=(12, 0), pady=12)
 
@@ -109,12 +120,17 @@ class View(tk.Tk):
             daemon=True,
         )
         self.jig.start(self.clock())
+        if self.debug:
+            # 前のポチポチの数は消す
+            self.poke = None
+            self.control_panel.set_poke_status("―")
         self.control_panel.set_selected_wave(None)
         self.control_panel.set_running(True)
         self.thread.start()
 
     def _stop(self):
         """受信を停止する"""
+        self._end_poke()
         if self.stop_event:
             self.stop_event.set()
         if self.thread:
@@ -185,6 +201,62 @@ class View(tk.Tk):
             self.jig.sent(m.group(1))
             self.control_panel.set_selected_wave(m.group(1))
 
+    # ------------------------------------------------------------ ポチポチ（デバッグ用）
+
+    def _on_poke(self, total_text):
+        """ポチポチの開始・停止ボタンの処理"""
+        if self.poke and self.poke.running:
+            self._end_poke()
+            return
+        if not self.reader:
+            return
+        if not total_text.isdecimal() or int(total_text) <= 0:
+            messagebox.showwarning(APP_TITLE, "回数は 1 以上の数字で入れてください。")
+            return
+        try:
+            self.poke_log = self.new_log()
+        except Exception as e:
+            messagebox.showerror(APP_TITLE, f"ログのファイルを作れませんでした。\n\n{e}")
+            return
+        self.poke = poke.Poke(
+            int(total_text), [w["cmd"] for w in WAVE_LIST], self.poke_log.write
+        )
+        self.poke.start(self.clock())
+        self.control_panel.set_poking(True)
+
+    def _end_poke(self):
+        """ポチポチを終える（最後まで回った・止めた・受信が止まった）。数は画面に残す"""
+        if self.poke is None:
+            return
+        self.poke.stop()
+        if self.poke_log:
+            self.poke_log.close()
+        self.control_panel.set_poking(False)
+        self._show_poke()
+
+    def _run_poke(self, now):
+        """10Hz の更新ごとに呼ぶ。時刻が来ていれば押す"""
+        if not (self.poke and self.poke.running):
+            return
+        cmd = self.poke.tick(now, self.jig.sent_ch, self.jig.board_ch)
+        if cmd:
+            self._on_send_channel(cmd)
+        if not self.poke.running:
+            self._end_poke()
+
+    def _show_poke(self):
+        p = self.poke
+        if p is None:
+            return
+        text = f"{p.judged} / {p.total} 回　ずれ {p.mismatch}"
+        if p.no_packet:
+            text += f"　{poke.NO_PACKET} {p.no_packet}"
+        if p.done:
+            text += "　（終わり）"
+        elif not p.running:
+            text += "　（止めた）"
+        self.control_panel.set_poke_status(text, T.RED if p.mismatch or p.no_packet else T.TEXT)
+
     # ------------------------------------------------------------ 定期更新
 
     def _update(self):
@@ -209,8 +281,12 @@ class View(tk.Tk):
                 self.jig.on_bad(item)
             else:
                 self.jig.on_packet(item, now)
+                if self.poke:
+                    self.poke.on_packet(item)
 
         self.jig.tick(now)
+        self._run_poke(now)
+        self._show_poke()
         self.status_bar.set(self.jig.recv(now), self.jig.sync(now))
         self.info_bar.set(
             self.jig.board_ch,
