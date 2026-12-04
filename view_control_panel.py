@@ -10,7 +10,7 @@ class ControlPanel(tk.Frame):
     """左の操作パネル（① ポート → ② 受信 → ③ 波形を送る）"""
 
     def __init__(self, master, on_toggle, on_send_channel, on_send_cmd, extra_ports=(),
-                 on_poke=None):
+                 on_poke=None, on_autotest=None):
         super().__init__(
             master, bg=T.PANEL, width=240, highlightbackground=T.LINE, highlightthickness=1
         )
@@ -20,6 +20,7 @@ class ControlPanel(tk.Frame):
         self.on_send_channel = on_send_channel
         self.on_send_cmd = on_send_cmd
         self.on_poke = on_poke  # デバッグ用のビルドのときだけ渡される
+        self.on_autotest = on_autotest  # 自動テストを出すときだけ渡される
         self.extra_ports = list(extra_ports)
 
         self.wave_btns = {}
@@ -27,8 +28,11 @@ class ControlPanel(tk.Frame):
         self.manual_open = False
         self.running = False
         self.poking = False
+        self.autotesting = False
 
         self._setup_ui()
+        if on_autotest:
+            self._setup_autotest_ui()
         if on_poke:
             self._setup_poke_ui()
         self.set_running(False)
@@ -96,6 +100,33 @@ class ControlPanel(tk.Frame):
             command=self._on_send_cmd,
         )
         self.cmd_btn.pack(side="left", padx=(6, 0))
+
+    # ------------------------------------------------------------ 自動テスト（外すときはここを消す）
+
+    def _setup_autotest_ui(self):
+        """自動テストのボタンと結果。③ の下に置く"""
+        self._step("④  自動テスト")
+        self.autotest_btn = self._flat_btn(
+            self, text="▶ 自動テスト", bg=T.BTN, fg=T.TEXT, font=T.font(12), pady=4,
+            command=self.on_autotest,
+        )
+        self.autotest_btn.pack(fill="x", padx=14)
+        self.autotest_label = tk.Label(
+            self, text="―", bg=T.PANEL, fg=T.TEXT, font=T.font(12, True),
+            anchor="w", justify="left", wraplength=210,
+        )
+        self.autotest_label.pack(fill="x", padx=14, pady=(4, 0))
+
+    def set_autotesting(self, is_testing):
+        """自動テストの間は、人が押すボタンを止める（押した波形が判定に混ざらないように）"""
+        self.autotesting = is_testing
+        self.autotest_btn.configure(text="■ 止める" if is_testing else "▶ 自動テスト")
+        self.set_running(self.running)
+
+    def set_autotest_status(self, text, color=T.TEXT):
+        self.autotest_label.configure(text=text, fg=color)
+
+    # ------------------------------------------------------------ ポチポチ（デバッグ用）
 
     def _setup_poke_ui(self):
         """ポチポチモード（デバッグ用のビルドだけ）。手打ちコマンドの上に置く"""
@@ -168,17 +199,21 @@ class ControlPanel(tk.Frame):
         self.running = is_running
         idle = "normal" if not is_running else "disabled"
         busy = "normal" if is_running else "disabled"
-        # ポチポチの間は人が押せない
-        hand = "normal" if is_running and not self.poking else "disabled"
+        # ポチポチ・自動テストの間は人が押せない
+        free = is_running and not self.poking and not self.autotesting
+        hand = "normal" if free else "disabled"
         self.port_menu.configure(state=idle)
         self.refresh_btn.configure(state=idle)
         for btn in self.wave_btns.values():
             btn.configure(state=hand)
         self.cmd_entry.configure(state=hand)
         self.cmd_btn.configure(state=hand)
+        if self.on_autotest:
+            # 自動テストの間は「止める」として押せる。ポチポチの間は押せない
+            self.autotest_btn.configure(state="normal" if is_running and not self.poking else "disabled")
         if self.on_poke:
-            self.poke_btn.configure(state=busy)
-            entry = "normal" if is_running and not self.poking else "disabled"
+            self.poke_btn.configure(state=busy if not self.autotesting else "disabled")
+            entry = hand
             for e in (self.poke_entry, self.poke_min_entry, self.poke_max_entry):
                 e.configure(state=entry)
 

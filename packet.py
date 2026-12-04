@@ -27,6 +27,7 @@ class PktKey:
     UP_PROP_CNT = "up_prop_cnt"
     ERR_CNT = "err_cnt"
     ECG = "ecg"
+    ECG_RAW = "ecg_raw"  # 自動テスト: ECG を 14 bit のまま（bit12 エラー・bit13 QRS の印つき）
     CHECKSUM = "checksum"
     ETX = "etx"
 

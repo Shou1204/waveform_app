@@ -20,6 +20,7 @@ def parse_packet(raw):
 
     # ECGとチェックサムは別処理
     packet[PktKey.ECG] = _parse_ecg(raw, ECG_OFFSET)
+    packet[PktKey.ECG_RAW] = _parse_ecg_raw(raw, ECG_OFFSET)  # 自動テスト
     packet[PktKey.CHECKSUM] = raw[CHECKSUM_POS] & 0x7F
     return packet
 
@@ -41,6 +42,11 @@ def _parse_int(raw, offset, size):
     for i in range(size):
         value = (value << 7) | (raw[offset + i] & 0x7F)
     return value
+
+
+def _parse_ecg_raw(raw, offset):
+    """自動テスト: ECGデータ30個を 14 bit のまま取り出す（印を落とさない）"""
+    return [((raw[offset + i * 2] & 0x7F) << 7) | (raw[offset + i * 2 + 1] & 0x7F) for i in range(ECG_COUNT)]
 
 
 def _parse_ecg(raw, offset):

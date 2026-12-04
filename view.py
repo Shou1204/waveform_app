@@ -5,6 +5,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox
 
+import autotest
 import poke
 import theme as T
 from jig_state import JigState
@@ -23,13 +24,19 @@ APP_TITLE = "受信ユニット検査治具 v.1.0"
 class View(tk.Tk):
 
     def __init__(self, serial_factory=None, extra_ports=(), clock=time.monotonic, debug=False,
-                 new_log=poke.new_log):
+                 new_log=poke.new_log, autotest_golden=None):
+        """autotest_golden … 自動テストの見本（{CH: 1 周の値}）。None なら自動テストを出さない"""
         super().__init__()
         self.debug = debug
+        # 自動テスト（autotest.py。外すときは、ここと「自動テスト」と書いた所を消す）
+        self.autotest_golden = autotest_golden
+        self.autotest = None
         self.title(APP_TITLE + ("（デバッグ）" if debug else ""))
-        # デバッグ用はポチポチの欄のぶん縦に長い
-        self.geometry("1000x700" if debug else "1000x620")
-        self.minsize(940, 640 if debug else 560)  # 下の数字の箱（6 つ）が欠けずに並ぶ幅
+        # デバッグ用はポチポチの欄のぶん、自動テストを出すときはその欄のぶん縦に長い
+        extra = 120 if autotest_golden else 0
+        self.geometry(f"1000x{(700 if debug else 620) + extra}")
+        # 幅は下の数字の箱が欠けずに並ぶ幅。高さは左の操作パネル（手打ちコマンドを開いたときも）が欠けない高さ
+        self.minsize(940, (640 if debug else 560) + extra)
         self.configure(bg=T.BG)
 
         self.serial_factory = serial_factory
@@ -67,6 +74,7 @@ class View(tk.Tk):
             on_send_cmd=self._on_send_cmd,
             extra_ports=extra_ports,
             on_poke=self._on_poke if self.debug else None,
+            on_autotest=self._on_autotest if self.autotest_golden else None,
         )
         self.control_panel.grid(row=0, column=0, sticky="ns", padx=(12, 0), pady=12)
 
@@ -124,6 +132,10 @@ class View(tk.Tk):
             # 前のポチポチの数は消す
             self.poke = None
             self.control_panel.set_poke_status("―")
+        if self.autotest_golden:
+            # 前の自動テストの結果は消す
+            self.autotest = None
+            self.control_panel.set_autotest_status("―")
         self.control_panel.set_selected_wave(None)
         self.control_panel.set_running(True)
         self.thread.start()
@@ -131,6 +143,7 @@ class View(tk.Tk):
     def _stop(self):
         """受信を停止する"""
         self._end_poke()
+        self._end_autotest()
         if self.stop_event:
             self.stop_event.set()
         if self.thread:
@@ -181,6 +194,7 @@ class View(tk.Tk):
             return
         self.jig.sent(cmd)
         self.control_panel.set_selected_wave(cmd)
+        self._clear_autotest_result()
 
     def _on_send_cmd(self, value):
         """手打ちのコマンドを送信する"""
@@ -195,6 +209,7 @@ class View(tk.Tk):
         except Exception as e:
             self._fail(e)
             return
+        self._clear_autotest_result()
         # チャンネル（先頭か、前の項目の数字の直後の C＋4桁）が入っていれば、送った値として覚える
         m = re.search(r"(?:^|(?<=\d))C(\d{4})(?!\d)", value)
         if m:
@@ -208,7 +223,7 @@ class View(tk.Tk):
         if self.poke and self.poke.running:
             self._end_poke()
             return
-        if not self.reader:
+        if not self.reader or (self.autotest and self.autotest.running):
             return
         if not total_text.isdecimal() or int(total_text) <= 0:
             messagebox.showwarning(APP_TITLE, "回数は 1 以上の数字で入れてください。")
@@ -265,6 +280,53 @@ class View(tk.Tk):
             text += "　（止めた）"
         self.control_panel.set_poke_status(text, T.RED if p.mismatch or p.no_packet else T.TEXT)
 
+    # ------------------------------------------------------------ 自動テスト
+
+    def _on_autotest(self):
+        """自動テストの開始・停止ボタンの処理"""
+        if self.autotest and self.autotest.running:
+            self._end_autotest()
+            return
+        if not self.reader or (self.poke and self.poke.running):
+            return
+        self.autotest = autotest.AutoTest(self.autotest_golden)
+        self.autotest.start(self.clock())
+        self.control_panel.set_autotesting(True)
+        self._show_autotest()
+
+    def _end_autotest(self):
+        """途中で止める（停止・受信が止まった）。結果は出さない"""
+        if self.autotest is None or not self.autotest.running:
+            return
+        self.autotest.stop()
+        self.control_panel.set_autotesting(False)
+        self.control_panel.set_autotest_status("止めた", T.SUB)
+
+    def _clear_autotest_result(self):
+        """テストのあとに人が送ったら、前の OK・NG を消す（別の基盤・波形の結果に見えないように）"""
+        if self.autotest is None or self.autotest.running:
+            return
+        self.autotest = None
+        self.control_panel.set_autotest_status("―")
+
+    def _run_autotest(self, now):
+        """10Hz の更新ごとに呼ぶ。送る時刻なら送り、終わったら結果を出す"""
+        if not (self.autotest and self.autotest.running):
+            return
+        cmd = self.autotest.tick(now)
+        if cmd:
+            self._on_send_channel(cmd)
+        if self.autotest and not self.autotest.running:
+            self.control_panel.set_autotesting(False)
+        self._show_autotest()
+
+    def _show_autotest(self):
+        if self.autotest is None or (not self.autotest.running and self.autotest.result is None):
+            return
+        text, result = self.autotest.status()
+        color = {autotest.OK: T.GREEN, autotest.NG: T.RED}.get(result, T.TEXT)
+        self.control_panel.set_autotest_status(text, color)
+
     # ------------------------------------------------------------ 定期更新
 
     def _update(self):
@@ -287,13 +349,18 @@ class View(tk.Tk):
                 break
             if kind == "bad":
                 self.jig.on_bad(item)
+                if self.autotest:
+                    self.autotest.on_bad(item)
             else:
                 self.jig.on_packet(item, now)
                 if self.poke:
                     self.poke.on_packet(item)
+                if self.autotest:
+                    self.autotest.on_packet(item, now)
 
         self.jig.tick(now)
         self._run_poke(now)
+        self._run_autotest(now)
         self._show_poke()
         self.status_bar.set(self.jig.recv(now), self.jig.sync(now))
         self.info_bar.set(

@@ -47,6 +47,12 @@ def wave_value(wave, i):
     return 0  # 6001 波形なし
 
 
+def fake_golden():
+    """自動テストの見本の、偽の基盤の版（三角 150 点・sin 300 点。bit0〜bit10）"""
+    return {"1001": [1024 + wave_value(1001, i) for i in range(150)],
+            "1003": [1024 + wave_value(1003, i) for i in range(300)]}
+
+
 def build_packet(ecg_raw, ch=1001, sync=3, seq=0, err=0, uart_rx=0):
     """検査基盤（to_host.c）と同じ形の100バイトを作る。ecg_raw は 0〜2047（とフラグ）の30個"""
     p = bytearray(100)

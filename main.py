@@ -9,9 +9,16 @@ except Exception:
 
 from view import View  # noqa: E402
 
+# 自動テスト（autotest.py）を画面に出すか。False にすると出なくなる
+AUTOTEST = True
+
 
 def run(debug=False):
     """窓を開く。debug … デバッグ用のビルド（ポチポチモードが出る。main_debug.py から）"""
+    golden = None
+    if AUTOTEST:
+        from autotest_golden import GOLDEN as golden
+
     if "--fake" in sys.argv:
         # ハードなしで動かす（ポートの一覧に FAKE が出る）
         import serial
@@ -32,9 +39,14 @@ def run(debug=False):
             board.lose_cmd = lose
             return board
 
-        app = View(serial_factory=factory, extra_ports=["FAKE"], debug=debug)
+        if AUTOTEST:
+            # 偽の基盤の波形は実機と違うので、見本も偽の基盤から作る
+            from fake_board import fake_golden
+            golden = fake_golden()
+
+        app = View(serial_factory=factory, extra_ports=["FAKE"], debug=debug, autotest_golden=golden)
     else:
-        app = View(debug=debug)
+        app = View(debug=debug, autotest_golden=golden)
 
     app.mainloop()
 
