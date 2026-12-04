@@ -28,7 +28,7 @@ MISMATCH = "ずれ"
 NO_PACKET = "パケットなし"
 
 LOG_HEADER = [
-    "回", "時刻", "送った", "送る前の基盤", "次まで(秒)",
+    "回", "時刻", "送った", "送る前の基盤", "次まで(秒)", "実際(秒)",
     "判定の基盤", "結果", "uart_rx", "パケット数", "基盤エラー", "同期",
 ]
 
@@ -122,7 +122,7 @@ class Poke:
             return None
 
         if self.cur is not None:
-            self._judge()
+            self._judge(now)
 
         if self.sent >= self.total:
             self.running = False
@@ -142,6 +142,7 @@ class Poke:
             "cmd": cmd,
             "before": board_ch,
             "interval": interval,
+            "sent_at": now,
             "packets": 0,
             "uart_rx": 0,
             "err": 0,
@@ -150,7 +151,7 @@ class Poke:
         }
         return cmd
 
-    def _judge(self):
+    def _judge(self, now):
         c = self.cur
         self.cur = None
         if c["packets"] == 0:
@@ -164,6 +165,9 @@ class Poke:
         self.judged += 1
         self.write_row([
             c["n"], c["time"], c["cmd"], "" if c["before"] is None else c["before"],
-            f"{c['interval']:.2f}", "" if c["board"] is None else c["board"], result,
+            # 実際(秒) … 押してから判定（＝次を押す）までの実際の時間。画面の更新（100ms ごと）の
+            # ついでに見ているので、次まで(秒) より最大 0.1 秒ほど、画面が重ければもっと長くなる
+            f"{c['interval']:.2f}", f"{now - c['sent_at']:.2f}",
+            "" if c["board"] is None else c["board"], result,
             c["uart_rx"], c["packets"], c["err"], "" if c["sync"] is None else c["sync"],
         ])

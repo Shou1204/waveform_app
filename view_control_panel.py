@@ -1,7 +1,7 @@
 import tkinter as tk
 
 import theme as T
-from poke import DEFAULT_TOTAL
+from poke import DEFAULT_TOTAL, MAX_SEC, MIN_SEC
 from port_scanner import PortScanner
 from wave_list import WAVE_LIST
 
@@ -114,11 +114,27 @@ class ControlPanel(tk.Frame):
             command=self._on_poke,
         )
         self.poke_btn.pack(side="right")
+        # 押す間隔（秒）の下限〜上限
+        row2 = tk.Frame(frame, bg=T.PANEL)
+        row2.pack(fill="x", pady=(2, 0))
+        tk.Label(row2, text="間隔", bg=T.PANEL, fg=T.TEXT, font=T.font(10)).pack(side="left")
+        self.poke_min_entry = tk.Entry(row2, font=T.font(11), width=4, justify="right")
+        self.poke_min_entry.insert(0, str(MIN_SEC))
+        self.poke_min_entry.pack(side="left", padx=(4, 0))
+        tk.Label(row2, text="〜", bg=T.PANEL, fg=T.TEXT, font=T.font(10)).pack(side="left")
+        self.poke_max_entry = tk.Entry(row2, font=T.font(11), width=4, justify="right")
+        self.poke_max_entry.insert(0, str(MAX_SEC))
+        self.poke_max_entry.pack(side="left")
+        tk.Label(row2, text="秒", bg=T.PANEL, fg=T.TEXT, font=T.font(10)).pack(side="left", padx=(2, 0))
         self.poke_label = tk.Label(frame, text="―", bg=T.PANEL, fg=T.TEXT, font=T.font(10), anchor="w")
         self.poke_label.pack(fill="x", pady=(2, 0))
 
     def _on_poke(self):
-        self.on_poke(self.poke_entry.get().strip())
+        self.on_poke(
+            self.poke_entry.get().strip(),
+            self.poke_min_entry.get().strip(),
+            self.poke_max_entry.get().strip(),
+        )
 
     def set_poking(self, is_poking):
         """ポチポチの間は、人が押すボタンを止める（押した回が判定に混ざらないように）"""
@@ -162,7 +178,9 @@ class ControlPanel(tk.Frame):
         self.cmd_btn.configure(state=hand)
         if self.on_poke:
             self.poke_btn.configure(state=busy)
-            self.poke_entry.configure(state="normal" if is_running and not self.poking else "disabled")
+            entry = "normal" if is_running and not self.poking else "disabled"
+            for e in (self.poke_entry, self.poke_min_entry, self.poke_max_entry):
+                e.configure(state=entry)
 
     def set_selected_wave(self, cmd):
         """送った波形のボタンに色を付ける"""

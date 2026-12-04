@@ -18,6 +18,11 @@ from view import View  # noqa: E402
 WAVES = ["1001", "1002", "1003", "6001"]
 
 
+def col(name):
+    """ログの列の番号"""
+    return poke.LOG_HEADER.index(name)
+
+
 def pkt(ch, uart_rx=0, err=0, sync=3):
     return {PktKey.CHANNEL: ch, PktKey.UART_RX_BYTES: uart_rx, PktKey.ERR_CNT: err, PktKey.SYNC_STS: sync}
 
@@ -59,12 +64,16 @@ class TestPoke(unittest.TestCase):
         self.assertIsNotNone(c3)
         self.assertIsNone(self.press(self.p.next_at, c3, int(c1)))  # 3 回で終わり（パケットなし）
 
-        self.assertEqual([r[6] for r in self.rows], [poke.OK, poke.MISMATCH, poke.NO_PACKET])
-        self.assertEqual(self.rows[0][7], 7)  # uart_rx の合計
-        self.assertEqual(self.rows[1][2], c2)  # 送った
-        self.assertEqual(self.rows[1][3], int(c1))  # 送る前の基盤
-        self.assertEqual(self.rows[1][5], int(c1))  # 判定の基盤
-        self.assertEqual(self.rows[1][7:10], [6, 1, 2])  # uart_rx・パケット数・基盤エラー
+        self.assertEqual([r[col("結果")] for r in self.rows], [poke.OK, poke.MISMATCH, poke.NO_PACKET])
+        self.assertEqual(self.rows[0][col("uart_rx")], 7)  # 合計
+        self.assertEqual(self.rows[1][col("送った")], c2)
+        self.assertEqual(self.rows[1][col("送る前の基盤")], int(c1))
+        self.assertEqual(self.rows[1][col("判定の基盤")], int(c1))
+        self.assertEqual(
+            [self.rows[1][col(k)] for k in ("uart_rx", "パケット数", "基盤エラー")], [6, 1, 2]
+        )
+        # 実際(秒) は押してから判定までの時間（ここでは予定どおりの時刻に回している）
+        self.assertEqual(self.rows[0][col("実際(秒)")], self.rows[0][col("次まで(秒)")])
         self.assertEqual((self.p.judged, self.p.mismatch, self.p.no_packet), (3, 1, 1))
         self.assertTrue(self.p.done)
 
@@ -81,13 +90,13 @@ class TestPoke(unittest.TestCase):
         """ログは見出しつきの CSV（Excel で開けるよう BOM 付き）"""
         with tempfile.TemporaryDirectory() as d:
             log = poke.CsvLog(Path(d) / "sub" / "a.csv")
-            log.write([1, "t", "1001", "", "0.50", 1001, poke.OK, 7, 5, 0, 3])
+            log.write([1, "t", "1001", "", "0.50", "0.55", 1001, poke.OK, 7, 5, 0, 3])
             log.close()
             raw = (Path(d) / "sub" / "a.csv").read_bytes()
             self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
             rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
         self.assertEqual(rows[0], poke.LOG_HEADER)
-        self.assertEqual(rows[1][6], poke.OK)
+        self.assertEqual(rows[1][col("結果")], poke.OK)
 
 
 class MemLog:
@@ -122,8 +131,7 @@ class TestDebugView(ViewTestBase):
 
     def start_poke(self, total, lose):
         self.board.lose_cmd = lose
-        self.app._on_poke(str(total))
-        self.app.poke.min_sec, self.app.poke.max_sec = 0.3, 0.4
+        self.app._on_poke(str(total), "0.3", "0.4")
 
     def test_normal_build_has_no_poke(self):
         app = View(serial_factory=self.factory, extra_ports=["FAKE"], debug=False)
@@ -142,7 +150,8 @@ class TestDebugView(ViewTestBase):
         self.assertTrue(p.done)
         self.assertEqual((p.judged, p.mismatch), (3, 3))
         self.assertEqual(len(self.board.written), 3)
-        self.assertTrue(all(r[6] == poke.MISMATCH and r[7] == 6 for r in self.logs[-1].rows))
+        self.assertTrue(all(r[col("結果")] == poke.MISMATCH and r[col("uart_rx")] == 6
+                            for r in self.logs[-1].rows))
         self.assertTrue(self.logs[-1].closed)
         self.assertIn("ずれ 3", self.app.control_panel.poke_label["text"])
         self.assertIn("終わり", self.app.control_panel.poke_label["text"])
@@ -155,7 +164,8 @@ class TestDebugView(ViewTestBase):
         self.pump(1.8)
         p = self.app.poke
         self.assertEqual((p.judged, p.mismatch, p.no_packet), (3, 0, 0))
-        self.assertTrue(all(r[6] == poke.OK and r[7] == 7 for r in self.logs[-1].rows))
+        self.assertTrue(all(r[col("結果")] == poke.OK and r[col("uart_rx")] == 7
+                            for r in self.logs[-1].rows))
 
     def test_stop_button_and_receive_stop(self):
         """止めるボタンでも、受信の停止でも、ポチポチは止まってログを閉じる"""
@@ -176,6 +186,27 @@ class TestDebugView(ViewTestBase):
         self.app._on_poke("abc")
         self.msg.showwarning.assert_called_once()
         self.assertIsNone(self.app.poke)
+
+    def test_bad_interval_is_refused(self):
+        """間隔が数字でない・0 以下・左が右より大きいときは断る"""
+        for lo, hi in (("x", "3"), ("0", "3"), ("2", "1")):
+            self.msg.reset_mock()
+            self.app._on_poke("10", lo, hi)
+            self.msg.showwarning.assert_called_once()
+            self.assertIsNone(self.app.poke)
+
+    def test_panel_passes_interval(self):
+        """左の欄に入れた回数と間隔で回る"""
+        panel = self.app.control_panel
+        for entry, text in ((panel.poke_entry, "5"), (panel.poke_min_entry, "1.5"),
+                            (panel.poke_max_entry, "2")):
+            entry.delete(0, "end")
+            entry.insert(0, text)
+        panel.poke_btn.invoke()
+        p = self.app.poke
+        self.assertEqual((p.total, p.min_sec, p.max_sec), (5, 1.5, 2.0))
+        # 回している間は間隔も変えられない
+        self.assertEqual(str(panel.poke_min_entry["state"]), "disabled")
 
 
 if __name__ == "__main__":

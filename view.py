@@ -203,8 +203,8 @@ class View(tk.Tk):
 
     # ------------------------------------------------------------ ポチポチ（デバッグ用）
 
-    def _on_poke(self, total_text):
-        """ポチポチの開始・停止ボタンの処理"""
+    def _on_poke(self, total_text, min_text=str(poke.MIN_SEC), max_text=str(poke.MAX_SEC)):
+        """ポチポチの開始・停止ボタンの処理（回数と、押す間隔の下限・上限の秒）"""
         if self.poke and self.poke.running:
             self._end_poke()
             return
@@ -214,12 +214,20 @@ class View(tk.Tk):
             messagebox.showwarning(APP_TITLE, "回数は 1 以上の数字で入れてください。")
             return
         try:
+            min_sec, max_sec = float(min_text), float(max_text)
+        except ValueError:
+            min_sec = max_sec = -1.0
+        if not (0 < min_sec <= max_sec):
+            messagebox.showwarning(APP_TITLE, "間隔は 0 より大きい秒数で、左を右以下にしてください（例: 0.5〜3）。")
+            return
+        try:
             self.poke_log = self.new_log()
         except Exception as e:
             messagebox.showerror(APP_TITLE, f"ログのファイルを作れませんでした。\n\n{e}")
             return
         self.poke = poke.Poke(
-            int(total_text), [w["cmd"] for w in WAVE_LIST], self.poke_log.write
+            int(total_text), [w["cmd"] for w in WAVE_LIST], self.poke_log.write,
+            min_sec=min_sec, max_sec=max_sec,
         )
         self.poke.start(self.clock())
         self.control_panel.set_poking(True)
