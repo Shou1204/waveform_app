@@ -14,8 +14,6 @@ GAP_SAMPLES = 25
 NO_DATA_SEC = 1.0
 # 同期状態の「同期済み」（検査基盤の SyncSts_e の SYNC_READY）
 SYNC_READY = 3
-# 通し番号が 0 に戻る値（検査基盤の to_host.c の MAX_TX_FORM_IDX。48時間）
-SEQ_WRAP = 1728000
 
 
 class Recv(Enum):
@@ -42,11 +40,9 @@ class JigState:
         self.wave = np.full(DISPLAY_SAMPLES, np.nan)
         self.cursor = 0
         self.packet_count = 0
-        self.lost_count = 0  # 抜け（通し番号が飛んだ回数）
         self.bad_count = 0  # 化け（形の崩れたパケットの数）
         self.board_err_count = 0  # 基盤エラー（基盤がダミーから受けたフレームのエラーの合計）
         self.no_data_count = 0  # 受信なし（受信なしになった回数）
-        self.last_seq = None
         self.board_ch = None
         self.sent_ch = None
         self.sync_sts = None
@@ -68,6 +64,12 @@ class JigState:
         """チャンネルを送ったことを覚える"""
         self.sent_ch = ch
 
+    @property
+    def counting(self):
+        """数えているか。開始してから最初にチャンネルを送るまでは数えない
+        （送る前は基盤とダミーのチャンネルが食い違っていて、良品でも基盤エラーが増えるため）"""
+        return self.sent_ch is not None
+
     def on_packet(self, packet, now):
         """パケットを1つ受け取る"""
         if not self.running:
@@ -81,14 +83,9 @@ class JigState:
         for i in range(GAP_SAMPLES):
             self.wave[(self.cursor + i) % DISPLAY_SAMPLES] = np.nan
 
-        # 通し番号が前の +1 でなければ抜け（基盤の電源の入れ直しも 1 回と数える）
-        seq = packet[PktKey.SEQ_NO]
-        if self.last_seq is not None and seq != (self.last_seq + 1) % SEQ_WRAP:
-            self.lost_count += 1
-        self.last_seq = seq
-
-        self.packet_count += 1
-        self.board_err_count += packet[PktKey.ERR_CNT]
+        if self.counting:
+            self.packet_count += 1
+            self.board_err_count += packet[PktKey.ERR_CNT]
         self.board_ch = packet[PktKey.CHANNEL]
         self.sync_sts = packet[PktKey.SYNC_STS]
         self.last_rx_at = now
@@ -96,12 +93,12 @@ class JigState:
 
     def on_bad(self, count):
         """形の崩れたパケット（チェックサム・終了コードの誤り）を数える"""
-        if self.running:
+        if self.running and self.counting:
             self.bad_count += count
 
     def tick(self, now):
         """定期処理。受信なしになった回数を数える（波形は消さずに残す）"""
-        if self.recv(now) == Recv.NO_DATA and not self.no_data_counted:
+        if self.counting and self.recv(now) == Recv.NO_DATA and not self.no_data_counted:
             self.no_data_counted = True
             self.no_data_count += 1
 

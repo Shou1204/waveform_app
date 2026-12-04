@@ -64,7 +64,7 @@ class InfoBox(tk.Frame):
 
 
 class InfoBar(tk.Frame):
-    """下の数字（CH・パケット数・抜け・化け・基盤エラー・受信なし）"""
+    """下の数字（CH・パケット数・化け・基盤エラー・受信なし）"""
 
     def __init__(self, master):
         super().__init__(master, bg=T.BG)
@@ -73,8 +73,6 @@ class InfoBar(tk.Frame):
         self.pkt_box = InfoBox(self, "パケット")
         self.pkt_box.pack(side="left", padx=(0, 8))
         # 1 つでもあれば赤くする（合否は人が決める）
-        self.lost_box = InfoBox(self, "抜け")
-        self.lost_box.pack(side="left", padx=(0, 8))
         self.bad_box = InfoBox(self, "化け")
         self.bad_box.pack(side="left", padx=(0, 8))
         self.err_box = InfoBox(self, "基盤エラー")
@@ -82,13 +80,17 @@ class InfoBar(tk.Frame):
         self.no_data_box = InfoBox(self, "受信なし")
         self.no_data_box.pack(side="left")
 
-    def set(self, board_ch, sent_ch, packet_count, lost_count, bad_count, board_err_count, no_data_count):
+    def set(self, board_ch, sent_ch, packet_count, bad_count, board_err_count, no_data_count):
         board = "―" if board_ch is None else str(board_ch)
         sent = "―" if sent_ch is None else sent_ch
         self.ch_box.set(f"{board}（送 {sent}）")
+        if sent_ch is None:
+            # 波形を送るまでは数えない（jig_state の counting）
+            for box in (self.pkt_box, self.bad_box, self.err_box, self.no_data_box):
+                box.set("―")
+            return
         self.pkt_box.set(f"{packet_count:,}")
         for box, count in (
-            (self.lost_box, lost_count),
             (self.bad_box, bad_count),
             (self.err_box, board_err_count),
             (self.no_data_box, no_data_count),

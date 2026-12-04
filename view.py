@@ -216,7 +216,6 @@ class View(tk.Tk):
             self.jig.board_ch,
             self.jig.sent_ch,
             self.jig.packet_count,
-            self.jig.lost_count,
             self.jig.bad_count,
             self.jig.board_err_count,
             self.jig.no_data_count,

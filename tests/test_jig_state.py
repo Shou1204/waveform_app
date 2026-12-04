@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jig_state import DISPLAY_SAMPLES, GAP_SAMPLES, SEQ_WRAP, JigState, Recv, Sync  # noqa: E402
+from jig_state import DISPLAY_SAMPLES, GAP_SAMPLES, JigState, Recv, Sync  # noqa: E402
 from packet import PktKey  # noqa: E402
 
 
@@ -17,7 +17,7 @@ _seq = itertools.count()
 
 
 def packet(values=None, ch=1001, sync=3, seq=None, err=0):
-    """seq を省くと、呼ぶたびに 1 ずつ増える（抜けなし）"""
+    """seq を省くと、呼ぶたびに 1 ずつ増える"""
     return {
         PktKey.ECG: values if values is not None else list(range(30)),
         PktKey.CHANNEL: ch,
@@ -148,59 +148,61 @@ class TestSweep(unittest.TestCase):
         self.assertTrue(np.isnan(s.wave[DISPLAY_SAMPLES - 30:DISPLAY_SAMPLES - 5]).all())
 
 
+def started_and_sent(now=0.0):
+    """開始して、チャンネルを送ったところ（ここから数える）"""
+    s = JigState()
+    s.start(now)
+    s.sent("1001")
+    return s
+
+
 class TestCounts(unittest.TestCase):
-    """抜け・化け・基盤エラーを数える"""
+    """パケット・化け・基盤エラー・受信なしを数える"""
 
-    def test_no_count_when_seq_continues(self):
+    def test_not_counted_before_sending_channel(self):
+        """開始してもチャンネルを送るまでは数えない（基盤とダミーの CH が食い違っているため）"""
         s = JigState()
         s.start(0.0)
-        for seq in range(506, 520):
-            s.on_packet(packet(seq=seq), 0.1)
-        self.assertEqual(s.lost_count, 0)
+        s.on_packet(packet(err=5), 0.1)
+        s.on_bad(1)
+        s.tick(1.2)
+        self.assertFalse(s.counting)
+        self.assertEqual((s.packet_count, s.bad_count, s.board_err_count, s.no_data_count), (0, 0, 0, 0))
+        # 波形・CH・同期は送る前でも受け取る
+        self.assertEqual(s.board_ch, 1001)
+        self.assertFalse(np.isnan(s.wave[:30]).any())
 
-    def test_lost_counts_each_jump(self):
-        """通し番号が飛ぶたびに 1 回と数える（飛んだ数ではない）"""
+    def test_counts_from_sending_channel(self):
+        """送ったあとから数える。送る前の分は足さない"""
         s = JigState()
         s.start(0.0)
-        for seq in [10, 11, 13, 14, 20, 21]:
-            s.on_packet(packet(seq=seq), 0.1)
-        self.assertEqual(s.lost_count, 2)
+        s.on_packet(packet(err=5), 0.1)
+        s.sent("1001")
+        self.assertTrue(s.counting)
+        s.on_packet(packet(err=1), 0.2)
+        s.on_bad(1)
+        self.assertEqual((s.packet_count, s.bad_count, s.board_err_count), (1, 1, 1))
 
-    def test_seq_wrap_is_not_lost(self):
-        """通し番号が 0 に戻るのは抜けではない（48時間で一周）"""
+    def test_no_data_before_sending_is_counted_after_sending(self):
+        """送る前から受信なしが続いていれば、送ったあとに 1 回と数える"""
         s = JigState()
         s.start(0.0)
-        for seq in [SEQ_WRAP - 2, SEQ_WRAP - 1, 0, 1]:
-            s.on_packet(packet(seq=seq), 0.1)
-        self.assertEqual(s.lost_count, 0)
-
-    def test_board_restart_is_lost(self):
-        """基盤の電源を入れ直して番号が 0 から始まったら、抜けとして数える"""
-        s = JigState()
-        s.start(0.0)
-        for seq in [500, 501, 0, 1]:
-            s.on_packet(packet(seq=seq), 0.1)
-        self.assertEqual(s.lost_count, 1)
-
-    def test_first_packet_is_not_lost(self):
-        """開始して最初のパケットは、番号がいくつでも抜けにしない"""
-        s = JigState()
-        s.start(0.0)
-        s.on_packet(packet(seq=12345), 0.1)
-        self.assertEqual(s.lost_count, 0)
+        s.tick(1.2)
+        self.assertEqual(s.no_data_count, 0)
+        s.sent("1001")
+        s.tick(1.3)
+        self.assertEqual(s.no_data_count, 1)
 
     def test_board_err_is_summed(self):
         """基盤エラーはパケットごとの値を足していく"""
-        s = JigState()
-        s.start(0.0)
+        s = started_and_sent()
         for err in [0, 2, 0, 1]:
             s.on_packet(packet(err=err), 0.1)
         self.assertEqual(s.board_err_count, 3)
 
     def test_no_data_counts_each_time(self):
         """受信なしになるたびに 1 回。続いているあいだは増えない。戻っても残る"""
-        s = JigState()
-        s.start(0.0)
+        s = started_and_sent()
         s.on_packet(packet(), 0.1)
         s.tick(1.2)
         s.tick(1.5)
@@ -213,8 +215,7 @@ class TestCounts(unittest.TestCase):
 
     def test_no_data_from_start(self):
         """開始してから何も来ないのも 1 回"""
-        s = JigState()
-        s.start(0.0)
+        s = started_and_sent()
         s.tick(1.1)
         self.assertEqual(s.no_data_count, 1)
 
@@ -222,14 +223,14 @@ class TestCounts(unittest.TestCase):
         s = JigState()
         s.tick(5.0)
         s.start(10.0)
+        s.sent("1001")
         s.on_packet(packet(), 10.1)
         s.stop()
         s.tick(20.0)
         self.assertEqual(s.no_data_count, 0)
 
     def test_bad(self):
-        s = JigState()
-        s.start(0.0)
+        s = started_and_sent()
         s.on_bad(2)
         s.on_bad(1)
         self.assertEqual(s.bad_count, 3)
@@ -237,22 +238,27 @@ class TestCounts(unittest.TestCase):
     def test_not_counted_when_stopped(self):
         s = JigState()
         s.on_bad(1)
-        s.on_packet(packet(seq=5, err=1), 0.1)
-        self.assertEqual((s.lost_count, s.bad_count, s.board_err_count), (0, 0, 0))
+        s.on_packet(packet(err=1), 0.1)
+        self.assertEqual((s.bad_count, s.board_err_count), (0, 0))
 
     def test_start_resets_counts(self):
-        """開始で 0 に戻す。前の番号からの続きも見ない"""
-        s = JigState()
-        s.start(0.0)
-        s.on_packet(packet(seq=1, err=1), 0.1)
-        s.on_packet(packet(seq=5), 0.2)
+        """開始で 0 に戻し、また送るまでは数えない"""
+        s = started_and_sent()
+        s.on_packet(packet(err=1), 0.1)
         s.on_bad(1)
-        s.tick(0.5 + 1.0)
+        s.tick(0.1 + 1.0)
         s.stop()
         s.start(2.0)
-        self.assertEqual((s.lost_count, s.bad_count, s.board_err_count, s.no_data_count), (0, 0, 0, 0))
-        s.on_packet(packet(seq=100), 2.1)
-        self.assertEqual(s.lost_count, 0)
+        self.assertFalse(s.counting)
+        self.assertEqual((s.packet_count, s.bad_count, s.board_err_count, s.no_data_count), (0, 0, 0, 0))
+
+    def test_counts_kept_after_stop(self):
+        """停止しても数は残す（見返せるように）"""
+        s = started_and_sent()
+        s.on_packet(packet(err=2), 0.1)
+        s.stop()
+        self.assertTrue(s.counting)
+        self.assertEqual(s.board_err_count, 2)
 
 
 if __name__ == "__main__":

@@ -89,8 +89,8 @@ class TestPacketParser(unittest.TestCase):
         self.assertEqual([p[PktKey.SEQ_NO] for p in got], [1])
         self.assertEqual(parser.bad_count, 1)
 
-    def test_start_code_garbled_is_lost_not_bad(self):
-        """開始コードが化けたパケットは見つけられないので、化けではなく抜け（番号の飛び）で出る"""
+    def test_start_code_garbled_is_dropped_not_bad(self):
+        """開始コードが化けたパケットは見つけられないので、化けにも数えずに捨てる"""
         bad = bytearray(triangle_packet(seq=1))
         bad[0] = 0x70
         parser = PacketParser()
